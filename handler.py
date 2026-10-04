@@ -117,10 +117,33 @@ def volume_op(op, job):
         return {"ok": True}
 
 
+_GL = None    # this worker's OpenGL renderer, probed once
+
+
+def gl_renderer():
+    """What Blender actually draws EEVEE with on this host. A host that grants CUDA but not the graphics
+    capability gives Mesa llvmpipe (software): EEVEE then runs on the CPU, many times slower (seen 2026-10-03
+    on an RTX PRO 6000 host)."""
+    global _GL
+    if _GL is None:
+        with tempfile.TemporaryDirectory() as d:
+            code, log, _ = run_blender(["--factory-startup", "--python", str(HERE / "selftest_scene.py"),
+                                        "--", str(Path(d) / "probe.png")], timeout=600)
+        rep = next((json.loads(l.split("SELFTEST ", 1)[1]) for l in log.splitlines() if l.startswith("SELFTEST ")), {})
+        _GL = rep.get("gpu_renderer", "unknown")
+    return _GL
+
+
 def handler(event):
     job = event.get("input") or {}
     work = Path(tempfile.mkdtemp(prefix="render_"))
     try:
+        if not job.get("selftest") and job.get("op") is None and not job.get("allow_software_gl"):
+            r = gl_renderer()
+            if "llvmpipe" in r.lower() or "softpipe" in r.lower() or r == "unknown":
+                # refuse, and have RunPod replace this worker so a retry lands on a host with GPU OpenGL
+                return {"error": f"NO_GPU_GL: Blender got '{r}' on {gpu_info()}; refusing to render on the CPU",
+                        "refresh_worker": True}
         if job.get("selftest"):
             out = work / "selftest.png"
             code, log, secs = run_blender(["--factory-startup", "--python", str(HERE / "selftest_scene.py"),
