@@ -71,6 +71,52 @@ def fetch_blend(job, work):
     return path
 
 
+def volume_op(op, job):
+    """Move a big .blend onto the network volume in pieces, with no storage credentials: every worker of the
+    endpoint mounts the same volume, so parts written by different workers meet there.
+      {"op": "put_chunk", "path": "longform/jobs/<id>/scene.blend", "index": 3, "data_b64": "..."}
+      {"op": "assemble",  "path": "...", "total": 27, "sha256": "<of the whole file>"}
+      {"op": "delete",    "path": "longform/jobs/<id>"}            (a folder under longform/ only)"""
+    import hashlib
+    import shutil
+    if not VOLUME.exists():
+        return {"error": "no network volume attached to this endpoint"}
+    rel = Path(job["path"])
+    if rel.is_absolute() or ".." in rel.parts or rel.parts[0] != "longform":
+        return {"error": "volume paths must stay under longform/"}
+    target = VOLUME / rel
+    if op == "put_chunk":
+        parts = target.parent / (target.name + ".parts")
+        parts.mkdir(parents=True, exist_ok=True)
+        data = base64.b64decode(job["data_b64"])
+        (parts / f"{int(job['index']):05d}").write_bytes(data)
+        return {"ok": True, "index": job["index"], "bytes": len(data)}
+    if op == "assemble":
+        parts = target.parent / (target.name + ".parts")
+        files = sorted(parts.glob("*"))
+        if len(files) != int(job["total"]):
+            return {"error": f"{len(files)} of {job['total']} parts on the volume"}
+        h = hashlib.sha256()
+        with open(target, "wb") as out:
+            for f in files:
+                b = f.read_bytes()
+                h.update(b)
+                out.write(b)
+        if job.get("sha256") and h.hexdigest() != job["sha256"]:
+            target.unlink()
+            return {"error": "checksum mismatch after assembly"}
+        shutil.rmtree(parts)
+        raw = target.read_bytes()[:2]
+        if raw == b"\x1f\x8b":                      # gzip from the client: store the plain .blend
+            data = gzip.decompress(target.read_bytes())
+            target.write_bytes(data)
+        return {"ok": True, "path": str(rel), "bytes": target.stat().st_size, "sha256": h.hexdigest()}
+    if op == "delete":
+        if target.exists():
+            shutil.rmtree(target) if target.is_dir() else target.unlink()
+        return {"ok": True}
+
+
 def handler(event):
     job = event.get("input") or {}
     work = Path(tempfile.mkdtemp(prefix="render_"))
@@ -84,6 +130,10 @@ def handler(event):
             return {"ok": code == 0 and out.exists(), "gpu": gpu_info(), "report": report, "seconds": round(secs, 1),
                     "png_b64": base64.b64encode(out.read_bytes()).decode() if out.exists() else None,
                     "blender_log_tail": log[-4000:]}
+
+        op = job.get("op")
+        if op in ("put_chunk", "assemble", "delete"):
+            return volume_op(op, job)
 
         blend = fetch_blend(job, work)
         frames_dir = work / "frames"
@@ -107,6 +157,19 @@ def handler(event):
             for f in frames:
                 f.replace(dest / f.name)
             result["volume_dir"] = job["out_dir"]
+            return result
+        if job.get("return") == "mp4_b64":
+            # 1080p PNG chunks are too big to return inline; a near-lossless H.264 chunk is a few MB.
+            mp4 = work / "chunk.mp4"
+            enc = subprocess.run(["ffmpeg", "-v", "error", "-y", "-framerate", str(job.get("fps", 24)),
+                                  "-start_number", str(args["start"]), "-i", str(frames_dir / "f_%04d.png"),
+                                  "-c:v", "libx264", "-crf", str(job.get("crf", 12)), "-preset", "medium",
+                                  "-pix_fmt", "yuv420p", "-g", "24", str(mp4)], capture_output=True, text=True)
+            if enc.returncode or not mp4.exists():
+                return {"error": f"ffmpeg: {enc.stderr[-800:]}"}
+            if mp4.stat().st_size > MAX_RETURN_BYTES:
+                return {"error": f"chunk video is {mp4.stat().st_size / 1e6:.1f} MB: send fewer frames per job"}
+            result["mp4_b64"] = base64.b64encode(mp4.read_bytes()).decode()
             return result
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:   # PNG is already compressed

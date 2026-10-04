@@ -29,6 +29,12 @@ Render a chunk:
 - `scene`, `resolution`, `percent`, `engine` override the file; left out, the file's own settings render.
 - `return`: `zip_b64` (default; refuses over 18 MB, so use smaller chunks) or `volume` with `out_dir`.
 
+**Scenes over 10 MB** go through the network volume without storage keys: `{"op": "put_chunk", "path":
+"longform/jobs/<id>/scene.blend", "index": i, "data_b64": ...}` for each piece (any worker; they share the volume),
+then `{"op": "assemble", "path": ..., "total": n, "sha256": ...}`, then render with `"volume_path"` and
+`"return": "mp4_b64"` (a near-lossless H.264 chunk instead of PNGs, which don't fit a response at 1080p), then
+`{"op": "delete", "path": "longform/jobs/<id>"}`. Volume ops refuse any path outside `longform/`.
+
 Output: `frames`, `seconds`, `per_frame_s`, `gpu`, and `zip_b64` or `volume_dir`; errors come back as
 `{"error": ..., "blender_log_tail": ...}`.
 
