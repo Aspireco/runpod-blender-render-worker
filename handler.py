@@ -27,6 +27,8 @@ from pathlib import Path
 
 import runpod
 
+import nvgl
+
 BLENDER = os.environ.get("BLENDER", "/opt/blender/blender")
 HERE = Path(__file__).parent
 VOLUME = Path("/runpod-volume")
@@ -35,12 +37,13 @@ MAX_RETURN_BYTES = 18 * 1024 * 1024     # stay under RunPod's response size; ask
 
 def run_blender(args, timeout):
     """Run Blender headless. Try EGL first (no display); fall back to Xvfb + GLX if EGL is refused."""
+    env = {**os.environ, **nvgl.ensure()}     # the host's NVIDIA EGL, fetched if the platform left it out
     t0 = time.time()
-    p = subprocess.run([BLENDER, "-b", *args], capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run([BLENDER, "-b", *args], capture_output=True, text=True, timeout=timeout, env=env)
     log = p.stdout + p.stderr
     if p.returncode != 0 and ("EGL" in log or "GHOST" in log or "OpenGL" in log):
         p = subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24", BLENDER, "-b", *args],
-                           capture_output=True, text=True, timeout=timeout)
+                           capture_output=True, text=True, timeout=timeout, env=env)
         log += "\n--- retried under xvfb ---\n" + p.stdout + p.stderr
     return p.returncode, log, time.time() - t0
 
@@ -239,7 +242,8 @@ def handler(event):
             r = gl_renderer()
             if "llvmpipe" in r.lower() or "softpipe" in r.lower() or r == "unknown":
                 # refuse, and have RunPod replace this worker so a retry lands on a host with GPU OpenGL
-                return {"error": f"NO_GPU_GL: Blender got '{r}' on {gpu_info()}; refusing to render on the CPU",
+                return {"error": f"NO_GPU_GL: Blender got '{r}' on {gpu_info()}; refusing to render on the CPU"
+                                 f" (nvgl: {nvgl.status()})",
                         "refresh_worker": True}
         if job.get("selftest"):
             out = work / "selftest.png"
@@ -248,6 +252,7 @@ def handler(event):
             report = next((json.loads(l.split("SELFTEST ", 1)[1]) for l in log.splitlines()
                            if l.startswith("SELFTEST ")), None)
             return {"ok": code == 0 and out.exists(), "gpu": gpu_info(), "report": report, "seconds": round(secs, 1),
+                    "nvgl": nvgl.status(),
                     "png_b64": base64.b64encode(out.read_bytes()).decode() if out.exists() else None,
                     "blender_log_tail": log[-4000:]}
 
