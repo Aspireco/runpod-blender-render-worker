@@ -29,5 +29,9 @@ RUN curl -fsSL "https://download.blender.org/release/Blender4.5/blender-${BLENDE
 
 RUN pip3 install --no-cache-dir runpod==1.12.0
 COPY handler.py render_job.py selftest_scene.py /worker/
+# Fail the build, not a job: every volume path stays under longform/, delete takes only a job folder, gzip unpacks
+# with a cap, out_dir is checked before rendering, blend_url refuses http and private addresses (2026-12-26).
+COPY test_volume.py /worker/
+RUN python3 /worker/test_volume.py
 WORKDIR /worker
 CMD ["python3", "-u", "/worker/handler.py"]
