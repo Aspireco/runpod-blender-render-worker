@@ -28,6 +28,14 @@ RUN curl -fsSL "https://download.blender.org/release/Blender4.5/blender-${BLENDE
     /opt/blender/blender --version | head -1
 
 RUN pip3 install --no-cache-dir runpod==1.12.0
-COPY handler.py render_job.py selftest_scene.py /worker/
+COPY handler.py nvgl.py render_job.py selftest_scene.py /worker/
+# Fail the build, not a job: every volume path stays under longform/, delete takes only a job folder, gzip unpacks
+# with a cap, out_dir is checked before rendering, blend_url refuses http and private addresses (2026-12-26).
+COPY test_volume.py /worker/
+RUN python3 /worker/test_volume.py
+# Azure stopped mounting the driver's GL libraries (2026-12-26): nvgl.py fetches libnvidia-gl matching the host
+# driver at start-up (hash checked against NVIDIA's repo index). Its checks use a fake package, no network.
+COPY test_nvgl.py /worker/
+RUN python3 /worker/test_nvgl.py
 WORKDIR /worker
 CMD ["python3", "-u", "/worker/handler.py"]
