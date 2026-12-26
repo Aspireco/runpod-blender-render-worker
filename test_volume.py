@@ -98,6 +98,13 @@ r = upload("longform/jobs/bomb/scene.blend", bomb, size=4000)
 left = sorted(p.name for p in (root / "longform" / "jobs" / "bomb").iterdir()) if (root / "longform" / "jobs" / "bomb").exists() else []
 check("assemble of a gzip bomb refused", "error" in r, r)
 check("assemble of a gzip bomb leaves nothing behind", left == [], left)
+good = gzip.compress(os.urandom(5000))
+corrupt = good[:10] + bytes(b ^ 0x5A for b in good[10:-8]) + good[-8:]   # gzip header kept, deflate body broken
+r = upload("longform/jobs/corrupt/scene.blend", corrupt)
+d = root / "longform" / "jobs" / "corrupt"
+left = sorted(p.name for p in d.iterdir()) if d.exists() else []
+check("assemble of a corrupt gzip refused", "error" in r, r)
+check("assemble of a corrupt gzip leaves nothing behind", left == [], left)
 
 # blend_b64: gzip unpacked with a cap (no render reached: run_blender must not be called)
 calls = []

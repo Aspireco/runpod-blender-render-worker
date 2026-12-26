@@ -202,7 +202,7 @@ def volume_op(op, job):
             try:
                 with open(target, "rb") as f:
                     gunzip_capped(f, tmp)
-            except (ValueError, OSError, EOFError) as e:   # a bomb, or not really gzip: nothing stays behind
+            except Exception as e:  # noqa: BLE001 - a bomb, a broken body (zlib.error), a short file: nothing stays
                 tmp.unlink(missing_ok=True)
                 target.unlink(missing_ok=True)
                 return {"error": f"{type(e).__name__}: {e}"}
